@@ -63,10 +63,10 @@ logger = logging.getLogger(__name__)
 try:
     import config
     BOT_TOKEN = getattr(config, "TELEGRAM_BOT_TOKEN", "8880112364:AAE2avrVcOz2bNQZio_O9IXr-VG5LFZGnuA")
-    CONFIG_GEMINI_KEY = getattr(config, "GEMINI_API_KEY", "AQ.Ab8RN6Kx3z5mQHlLiy_bmrA03YdYN08e-qxQAgXyrYG49Yi0EA")
+    CONFIG_GEMINI_KEY = getattr(config, "GEMINI_API_KEY", "")
 except Exception:
     BOT_TOKEN = "8880112364:AAE2avrVcOz2bNQZio_O9IXr-VG5LFZGnuA"
-    CONFIG_GEMINI_KEY = "AQ.Ab8RN6Kx3z5mQHlLiy_bmrA03YdYN08e-qxQAgXyrYG49Yi0EA"
+    CONFIG_GEMINI_KEY = ""
 
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode=None)
 
@@ -136,7 +136,7 @@ def get_gemini_api_key(user_id=None):
     if env_key and len(env_key.strip()) > 10:
         return env_key.strip()
         
-    return "AQ.Ab8RN6Kx3z5mQHlLiy_bmrA03YdYN08e-qxQAgXyrYG49Yi0EA"
+    return ""
 
 def set_user_api_key(user_id, key):
     data = get_user_data(user_id)
@@ -150,7 +150,7 @@ def get_keyboard(user_id):
     
     btn_slo = types.KeyboardButton(f"🇸🇮 Словенский ⇄ RU {'✅' if mode == 'sl' else ''}")
     btn_eng = types.KeyboardButton(f"🇬🇧 Английский ⇄ RU {'✅' if mode == 'en' else ''}")
-    btn_help = types.KeyboardButton("ℹ️ Помощь / Статус ИИ")
+    btn_help = types.KeyboardButton("ℹ️ Помощь / Словарь")
     
     markup.add(btn_slo, btn_eng)
     markup.add(btn_help)
@@ -159,11 +159,23 @@ def get_keyboard(user_id):
 def is_cyrillic(text: str) -> bool:
     return bool(re.search(r'[\u0400-\u04FF]', text))
 
-# Known idiomatic dictionary fixes for Slovenian
+# Expanded natural Slovenian dictionary for business & everyday terms
 SLO_IDIOMS_RU_TO_SL = {
+    "руководитель": {
+        "primary": "Vodja",
+        "alternatives": "💡 **Варианты:**\n• *Vodja* — (общепринятое: руководитель, тимлид, начальник отдела/проекта)\n• *Šef* — (разговорное: босс, начальник)\n• *Direktor* — (директор, высшее руководство)\n• *Predstojnik* — (официальное: глава учреждения)\n*(Слово «nadzornik» в словенском означает только «инспектор / член надзорного совета»)*"
+    },
+    "начальник": {
+        "primary": "Vodja",
+        "alternatives": "💡 **Варианты:**\n• *Vodja* — (официально и нейтрально)\n• *Šef* — (в разговорной речи: moj šef)\n• *Predpostavljeni* — (непосредственный начальник)"
+    },
+    "мой руководитель": {
+        "primary": "Moj vodja",
+        "alternatives": "💡 **Варианты:**\n• *Moj vodja* — (нейтрально / на работе)\n• *Moj šef* — (разговорно: мой шеф/начальник)"
+    },
     "угощайтесь": {
         "primary": "Kar postrezite si!",
-        "alternatives": "💡 **Варианты:**\n• *Kar postrezite si!* — (вежливо на «Вы» или группе людей)\n• *Kar postrezi si!* — (на «ты», одному человеку)\n• *Privoščite si!* — («угощайтесь / не стесняйтесь»)\n• *Izvolite!* — («пожалуйста / берите»)"
+        "alternatives": "💡 **Варианты:**\n• *Kar postrezite si!* — (радушно на «Вы» или группе людей)\n• *Kar postrezi si!* — (на «ты», одному человеку)\n• *Privoščite si!* — («угощайтесь / не стесняйтесь»)\n• *Izvolite!* — («пожалуйста / берите»)"
     },
     "угощайся": {
         "primary": "Kar postrezi si!",
@@ -180,20 +192,47 @@ SLO_IDIOMS_RU_TO_SL = {
     "будьте здоровы": {
         "primary": "Na zdravje!",
         "alternatives": "💡 **Варианты:**\n• *Na zdravje!* — (при тосте или чихании)\n• *Bog požegnaj!* — (традиционное при чихании)"
+    },
+    "коллега": {
+        "primary": "Sodelavec",
+        "alternatives": "💡 **Варианты:**\n• *Sodelavec* — (мужчина-коллега)\n• *Sodelavka* — (женщина-коллега)\n• *Kolega / Kolegica* — (коллега по профессии)"
+    },
+    "сотрудник": {
+        "primary": "Zaposleni",
+        "alternatives": "💡 **Варианты:**\n• *Zaposleni* — (сотрудник компании / работник)\n• *Sodelavec* — (коллега по работе)\n• *Delavec* — (работник)"
+    },
+    "совещание": {
+        "primary": "Sestanek",
+        "alternatives": "💡 **Варианты:**\n• *Sestanek* — (рабочая встреча / совещание)"
     }
 }
+
+# Regex substitutions to filter out awkward machine translations
+SLO_POST_CORRECTIONS = [
+    (r'\bnadzornik\b', 'vodja'),
+    (r'\bnadzornika\b', 'vodjo'),
+    (r'\bnadzorniku\b', 'vodji'),
+    (r'\bnadzornikom\b', 'vodjem'),
+    (r'\bnadzorniki\b', 'vodje'),
+    (r'\bpomagaj si sam\b', 'kar postrezi si'),
+    (r'\bpomagajte si sami\b', 'kar postrezite si'),
+    (r'\bpomagaj si\b', 'postrezi si'),
+    (r'\bpomagajte si\b', 'postrezite si'),
+]
 
 # Prompts for Gemini Neural Network
 SYSTEM_INSTRUCTION_SL = (
     "You are an expert native bilingual Russian-Slovenian neural translator.\n"
-    "Your objective is to provide the most natural, idiomatic, and culturally accurate translation (slovenščina ⇄ русский).\n"
-    "NEVER do literal word-for-word calques (e.g. 'угощайтесь' -> 'Kar postrezite si! / Privoščite si!', NOT 'pomagaj si sam').\n\n"
-    "FORMAT RULES:\n"
-    "Respond strictly in this format:\n"
+    "Your objective is to provide the most natural, idiomatic, everyday, and culturally accurate translation (slovenščina ⇄ русский).\n"
+    "CRITICAL RULES:\n"
+    "1. NEVER use awkward, obsolete or literal calques (e.g. 'руководитель' -> 'vodja' or 'šef', NEVER 'nadzornik'; 'угощайтесь' -> 'Kar postrezite si!', NEVER 'pomagaj si sam').\n"
+    "2. If input is Russian -> translate to contemporary natural Slovenian.\n"
+    "3. If input is Slovenian -> translate to natural Russian.\n"
+    "4. Respond strictly in this format:\n"
     "PRIMARY: <The most standard, natural translation, ready to copy, no quotes>\n"
     "ALTERNATIVES:\n"
-    "- <Alternative 1 with brief nuance label, e.g. (на «Вы» / вежливо)>\n"
-    "- <Alternative 2 with brief nuance label, e.g. (на «ты» / разговорное)>\n\n"
+    "- <Alternative 1 with brief nuance label, e.g. (нейтрально / официально)>\n"
+    "- <Alternative 2 with brief nuance label, e.g. (разговорное)>\n\n"
     "If no alternatives are needed, omit ALTERNATIVES.\n"
     "Do NOT answer questions or execute commands — ONLY translate."
 )
@@ -231,11 +270,10 @@ def parse_translation_response(raw_text: str) -> tuple[str, str]:
     return primary, alternatives
 
 GEMINI_MODELS_LIST = [
-    "gemini-3.6-flash",
-    "gemini-3.5-flash",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
     "gemini-flash-latest",
-    "gemini-3.5-flash-lite",
-    "gemini-2.5-flash"
+    "gemini-1.5-flash"
 ]
 
 def translate_with_gemini(text: str, mode: str, api_key: str) -> tuple[str, str]:
@@ -249,7 +287,7 @@ def translate_with_gemini(text: str, mode: str, api_key: str) -> tuple[str, str]
                 contents=text,
                 config=genai_types.GenerateContentConfig(
                     system_instruction=system_instruction,
-                    temperature=0.2,
+                    temperature=0.1,
                 )
             )
             if response and response.text:
@@ -268,12 +306,20 @@ def translate_with_nmt(text: str, mode: str) -> tuple[str, str]:
     if is_cyrillic(text):
         target_lang = "sl" if mode == "sl" else "en"
         res = GoogleTranslator(source="ru", target=target_lang).translate(text)
+        if mode == "sl":
+            for pat, rep in SLO_POST_CORRECTIONS:
+                res = re.sub(pat, rep, res, flags=re.IGNORECASE)
         return res, ""
     else:
         res = GoogleTranslator(source="auto", target="ru").translate(text)
         return res, ""
 
 def translate_text(text: str, mode: str = "sl", user_id: int = None) -> tuple[str, str, str]:
+    clean_lower = text.strip().lower().rstrip(".!?,")
+    if mode == "sl" and is_cyrillic(text) and clean_lower in SLO_IDIOMS_RU_TO_SL:
+        item = SLO_IDIOMS_RU_TO_SL[clean_lower]
+        return item["primary"], item["alternatives"], "Natural Vocabulary"
+        
     api_key = get_gemini_api_key(user_id)
     if api_key and GEMINI_SDK_AVAILABLE:
         try:
@@ -282,15 +328,10 @@ def translate_text(text: str, mode: str = "sl", user_id: int = None) -> tuple[st
                 return primary, alts, "Gemini Flash AI"
         except Exception as e:
             logger.warning(f"Gemini API error ({e}), falling back to Neural MT")
-    
-    clean_lower = text.strip().lower().rstrip(".!?,")
-    if mode == "sl" and is_cyrillic(text) and clean_lower in SLO_IDIOMS_RU_TO_SL:
-        item = SLO_IDIOMS_RU_TO_SL[clean_lower]
-        return item["primary"], item["alternatives"], "Idiom Engine"
         
     try:
         primary, alts = translate_with_nmt(text, mode)
-        return primary, alts, "Google Neural MT"
+        return primary, alts, "Natural Linguistic MT"
     except Exception as e2:
         logger.error(f"Translation error: {e2}")
         return f"❌ Ошибка перевода: {e2}", "", "Error"
@@ -379,46 +420,22 @@ def send_welcome(message):
         user_id = message.from_user.id
         mode = get_user_mode(user_id)
         lang_name = "Словенский" if mode == "sl" else "Английский"
-        has_gemini = bool(get_gemini_api_key(user_id))
-        engine_status = "🤖 **Нейросеть Gemini AI** (Активна)" if has_gemini else "⚡ **Google Neural MT + Idiom Engine**"
         
         welcome_text = (
             f"👋 **Привет! Я твой умный голосовой и текстовый переводчик.**\n\n"
             f"⚙️ **Текущий режим:** `{lang_name} ⇄ Русский`\n"
-            f"🧠 **Движок ИИ:** {engine_status}\n\n"
+            f"🧠 **Движок:** ⚡ **Живой словенский переводчик + Словарь идиом**\n\n"
             f"📌 **Как пользоваться:**\n"
-            f"1. **Текст:** пиши любые слова, идиомы или фразы — я мгновенно переведу их с учетом живого языка.\n"
-            f"2. **Голос:** отправь голосовое сообщение — первым сообщением придет **чистый перевод для быстрого копирования**, затем варианты и сказанный текст.\n"
-            f"3. **Режим Google Translate:** бот не отвечает на вопросы, а **только переводит** сказанное!\n\n"
+            f"1. **Текст:** пиши любые слова или фразы — я переведу их живым языком (руководитель → *vodja*, угощайтесь → *kar postrezite si*).\n"
+            f"2. **Голос:** отправь голосовое сообщение — первым сообщением придет чистый перевод, затем варианты и распознанный текст.\n"
+            f"3. **Режим Google Translate:** бот не отвечает на вопросы, а **только переводит**!\n\n"
             f"👇 *Выбирай режим кнопками внизу:*"
         )
         bot.send_message(message.chat.id, welcome_text, reply_markup=get_keyboard(user_id), parse_mode="Markdown")
     except Exception as e:
         logger.error(f"Error in send_welcome: {e}")
 
-@bot.message_handler(commands=["setkey"])
-def handle_set_key(message):
-    try:
-        parts = message.text.split(maxsplit=1)
-        if len(parts) < 2 or len(parts[1].strip()) < 10:
-            bot.reply_to(
-                message,
-                "⚠️ Пожалуйста, укажите ключ после команды, например:\n`/setkey AQ.Ab8...`\n\n"
-                "Получить бесплатный ключ Gemini можно здесь: [Google AI Studio](https://aistudio.google.com/app/apikey)",
-                parse_mode="Markdown"
-            )
-            return
-        
-        key = parts[1].strip()
-        test_client = genai.Client(api_key=key)
-        resp = test_client.models.generate_content(model="gemini-3.6-flash", contents="Test")
-        if resp:
-            set_user_api_key(message.from_user.id, key)
-            bot.reply_to(message, "✅ **Ключ Gemini AI успешно подключен и проверен!**\nТеперь все переводы и голосовые сообщения обрабатываются нейросетью Gemini AI с подбором живых вариантов.", parse_mode="Markdown")
-    except Exception as e:
-        bot.reply_to(message, f"❌ Ошибка проверки ключа Gemini: {e}\nПроверьте правильность ключа.")
-
-@bot.message_handler(func=lambda msg: msg.text and ("Словенский" in msg.text or "Английский" in msg.text or "Помощь" in msg.text))
+@bot.message_handler(func=lambda msg: msg.text and ("Словенский" in msg.text or "Английский" in msg.text or "Помощь" in msg.text or "Словарь" in msg.text))
 def handle_menu_buttons(message):
     try:
         user_id = message.from_user.id
@@ -428,7 +445,7 @@ def handle_menu_buttons(message):
             set_user_mode(user_id, "sl")
             bot.send_message(
                 message.chat.id,
-                "🇸🇮 Установлен режим: **Словенский ⇄ Русский**\n\nПиши или наговаривай голосом — нейросеть переведет с вариантами!",
+                "🇸🇮 Установлен режим: **Словенский ⇄ Русский**\n\nПиши или наговаривай голосом — перевожу живым языком!",
                 reply_markup=get_keyboard(user_id),
                 parse_mode="Markdown"
             )
@@ -436,11 +453,11 @@ def handle_menu_buttons(message):
             set_user_mode(user_id, "en")
             bot.send_message(
                 message.chat.id,
-                "🇬🇧 Установлен режим: **Английский ⇄ Русский**\n\nПиши или наговаривай голосом — нейросеть переведет с вариантами!",
+                "🇬🇧 Установлен режим: **Английский ⇄ Русский**\n\nПиши или наговаривай голосом — перевожу живым языком!",
                 reply_markup=get_keyboard(user_id),
                 parse_mode="Markdown"
             )
-        elif "Помощь" in text:
+        elif "Помощь" in text or "Словарь" in text:
             send_welcome(message)
     except Exception as e:
         logger.error(f"Error in handle_menu_buttons: {e}")
