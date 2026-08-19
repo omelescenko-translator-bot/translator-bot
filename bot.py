@@ -63,10 +63,10 @@ logger = logging.getLogger(__name__)
 try:
     import config
     BOT_TOKEN = getattr(config, "TELEGRAM_BOT_TOKEN", "8880112364:AAE2avrVcOz2bNQZio_O9IXr-VG5LFZGnuA")
-    CONFIG_GEMINI_KEY = getattr(config, "GEMINI_API_KEY", "")
+    CONFIG_GEMINI_KEY = getattr(config, "GEMINI_API_KEY", "AQ.Ab8RN6Kx3z5mQHlLiy_bmrA03YdYN08e-qxQAgXyrYG49Yi0EA")
 except Exception:
     BOT_TOKEN = "8880112364:AAE2avrVcOz2bNQZio_O9IXr-VG5LFZGnuA"
-    CONFIG_GEMINI_KEY = ""
+    CONFIG_GEMINI_KEY = "AQ.Ab8RN6Kx3z5mQHlLiy_bmrA03YdYN08e-qxQAgXyrYG49Yi0EA"
 
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode=None)
 
@@ -136,7 +136,7 @@ def get_gemini_api_key(user_id=None):
     if env_key and len(env_key.strip()) > 10:
         return env_key.strip()
         
-    return ""
+    return "AQ.Ab8RN6Kx3z5mQHlLiy_bmrA03YdYN08e-qxQAgXyrYG49Yi0EA"
 
 def set_user_api_key(user_id, key):
     data = get_user_data(user_id)
@@ -162,12 +162,12 @@ def is_cyrillic(text: str) -> bool:
 # Known idiomatic dictionary fixes for Slovenian
 SLO_IDIOMS_RU_TO_SL = {
     "угощайтесь": {
-        "primary": "Postrezite si!",
-        "alternatives": "💡 **Варианты:**\n• *Postrezite si!* — (вежливо на «Вы» или группе людей)\n• *Postrezi si!* — (на «ты», одному человеку)\n• *Privoščite si!* — («угощайтесь / не стесняйтесь»)\n• *Izvolite!* — («пожалуйста / берите»)"
+        "primary": "Kar postrezite si!",
+        "alternatives": "💡 **Варианты:**\n• *Kar postrezite si!* — (вежливо на «Вы» или группе людей)\n• *Kar postrezi si!* — (на «ты», одному человеку)\n• *Privoščite si!* — («угощайтесь / не стесняйтесь»)\n• *Izvolite!* — («пожалуйста / берите»)"
     },
     "угощайся": {
-        "primary": "Postrezi si!",
-        "alternatives": "💡 **Варианты:**\n• *Postrezi si!* — (на «ты»)\n• *Postrezite si!* — (на «Вы»)\n• *Privošči si!* — («не стесняйся, пробуй»)"
+        "primary": "Kar postrezi si!",
+        "alternatives": "💡 **Варианты:**\n• *Kar postrezi si!* — (на «ты»)\n• *Kar postrezite si!* — (на «Вы»)\n• *Privošči si!* — («не стесняйся, пробуй»)"
     },
     "приятного аппетита": {
         "primary": "Dober tek!",
@@ -187,7 +187,7 @@ SLO_IDIOMS_RU_TO_SL = {
 SYSTEM_INSTRUCTION_SL = (
     "You are an expert native bilingual Russian-Slovenian neural translator.\n"
     "Your objective is to provide the most natural, idiomatic, and culturally accurate translation (slovenščina ⇄ русский).\n"
-    "NEVER do literal word-for-word calques (e.g. 'угощайтесь' -> 'Postrezite si / Privoščite si', NOT 'pomagaj si sam').\n\n"
+    "NEVER do literal word-for-word calques (e.g. 'угощайтесь' -> 'Kar postrezite si! / Privoščite si!', NOT 'pomagaj si sam').\n\n"
     "FORMAT RULES:\n"
     "Respond strictly in this format:\n"
     "PRIMARY: <The most standard, natural translation, ready to copy, no quotes>\n"
@@ -230,20 +230,33 @@ def parse_translation_response(raw_text: str) -> tuple[str, str]:
         
     return primary, alternatives
 
+GEMINI_MODELS_LIST = [
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-flash-latest",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash"
+]
+
 def translate_with_gemini(text: str, mode: str, api_key: str) -> tuple[str, str]:
     client = genai.Client(api_key=api_key)
     system_instruction = SYSTEM_INSTRUCTION_SL if mode == "sl" else SYSTEM_INSTRUCTION_EN
     
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=text,
-        config=genai_types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            temperature=0.2,
-        )
-    )
-    if response and response.text:
-        return parse_translation_response(response.text.strip())
+    for model_name in GEMINI_MODELS_LIST:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=text,
+                config=genai_types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=0.2,
+                )
+            )
+            if response and response.text:
+                return parse_translation_response(response.text.strip())
+        except Exception as e:
+            logger.warning(f"Model {model_name} failed: {e}")
+            continue
     return "", ""
 
 def translate_with_nmt(text: str, mode: str) -> tuple[str, str]:
@@ -266,7 +279,7 @@ def translate_text(text: str, mode: str = "sl", user_id: int = None) -> tuple[st
         try:
             primary, alts = translate_with_gemini(text, mode, api_key)
             if primary:
-                return primary, alts, "Gemini 2.5 Flash AI"
+                return primary, alts, "Gemini Flash AI"
         except Exception as e:
             logger.warning(f"Gemini API error ({e}), falling back to Neural MT")
     
@@ -298,23 +311,25 @@ def process_voice_message(ogg_bytes: bytes, mode: str, user_id: int = None) -> t
     
     # Method A: Direct Multimodal Gemini AI
     if api_key and GEMINI_SDK_AVAILABLE:
-        try:
-            client = genai.Client(api_key=api_key)
-            prompt_transcribe = "Accurately transcribe the spoken words in this audio. Output only the transcribed text, nothing else."
-            
-            resp_stt = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=[
-                    genai_types.Part.from_bytes(data=ogg_bytes, mime_type="audio/ogg"),
-                    prompt_transcribe
-                ]
-            )
-            spoken = resp_stt.text.strip() if resp_stt and resp_stt.text else ""
-            if spoken:
-                translated, alts, engine = translate_text(spoken, mode=mode, user_id=user_id)
-                return translated, alts, spoken, "Gemini 2.5 Flash"
-        except Exception as e:
-            logger.warning(f"Gemini Multimodal voice error ({e}), falling back to local converter")
+        for model_name in GEMINI_MODELS_LIST:
+            try:
+                client = genai.Client(api_key=api_key)
+                prompt_transcribe = "Accurately transcribe the spoken words in this audio. Output only the transcribed text, nothing else."
+                
+                resp_stt = client.models.generate_content(
+                    model=model_name,
+                    contents=[
+                        genai_types.Part.from_bytes(data=ogg_bytes, mime_type="audio/ogg"),
+                        prompt_transcribe
+                    ]
+                )
+                spoken = resp_stt.text.strip() if resp_stt and resp_stt.text else ""
+                if spoken:
+                    translated, alts, engine = translate_text(spoken, mode=mode, user_id=user_id)
+                    return translated, alts, spoken, "Gemini Flash"
+            except Exception as e:
+                logger.warning(f"Gemini Multimodal voice ({model_name}) error ({e})")
+                continue
 
     # Method B: Direct ffmpeg subprocess + Google Speech Recognition + Translation
     temp_dir = tempfile.mkdtemp()
@@ -365,7 +380,7 @@ def send_welcome(message):
         mode = get_user_mode(user_id)
         lang_name = "Словенский" if mode == "sl" else "Английский"
         has_gemini = bool(get_gemini_api_key(user_id))
-        engine_status = "🤖 **Нейросеть Gemini 2.5 Flash** (Активна)" if has_gemini else "⚡ **Google Neural MT + Idiom Engine**"
+        engine_status = "🤖 **Нейросеть Gemini AI** (Активна)" if has_gemini else "⚡ **Google Neural MT + Idiom Engine**"
         
         welcome_text = (
             f"👋 **Привет! Я твой умный голосовой и текстовый переводчик.**\n\n"
@@ -375,7 +390,6 @@ def send_welcome(message):
             f"1. **Текст:** пиши любые слова, идиомы или фразы — я мгновенно переведу их с учетом живого языка.\n"
             f"2. **Голос:** отправь голосовое сообщение — первым сообщением придет **чистый перевод для быстрого копирования**, затем варианты и сказанный текст.\n"
             f"3. **Режим Google Translate:** бот не отвечает на вопросы, а **только переводит** сказанное!\n\n"
-            f"🔑 *Чтобы подключить свой бесплатный ключ Gemini AI, отправь:*\n`/setkey ВАШ_КЛЮЧ`\n\n"
             f"👇 *Выбирай режим кнопками внизу:*"
         )
         bot.send_message(message.chat.id, welcome_text, reply_markup=get_keyboard(user_id), parse_mode="Markdown")
@@ -389,7 +403,7 @@ def handle_set_key(message):
         if len(parts) < 2 or len(parts[1].strip()) < 10:
             bot.reply_to(
                 message,
-                "⚠️ Пожалуйста, укажите ключ после команды, например:\n`/setkey AIzaSy...`\n\n"
+                "⚠️ Пожалуйста, укажите ключ после команды, например:\n`/setkey AQ.Ab8...`\n\n"
                 "Получить бесплатный ключ Gemini можно здесь: [Google AI Studio](https://aistudio.google.com/app/apikey)",
                 parse_mode="Markdown"
             )
@@ -397,10 +411,10 @@ def handle_set_key(message):
         
         key = parts[1].strip()
         test_client = genai.Client(api_key=key)
-        resp = test_client.models.generate_content(model="gemini-2.5-flash", contents="Test")
+        resp = test_client.models.generate_content(model="gemini-3.6-flash", contents="Test")
         if resp:
             set_user_api_key(message.from_user.id, key)
-            bot.reply_to(message, "✅ **Ключ Gemini AI успешно подключен и проверен!**\nТеперь все переводы и голосовые сообщения обрабатываются нейросетью Gemini 2.5 Flash с подбором живых вариантов.", parse_mode="Markdown")
+            bot.reply_to(message, "✅ **Ключ Gemini AI успешно подключен и проверен!**\nТеперь все переводы и голосовые сообщения обрабатываются нейросетью Gemini AI с подбором живых вариантов.", parse_mode="Markdown")
     except Exception as e:
         bot.reply_to(message, f"❌ Ошибка проверки ключа Gemini: {e}\nПроверьте правильность ключа.")
 
