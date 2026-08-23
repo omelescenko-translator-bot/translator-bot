@@ -3,12 +3,17 @@ import sys
 import json
 import logging
 import re
+import html
 import tempfile
 import subprocess
 import threading
 import http.server
 import socketserver
+import urllib.parse
 from pathlib import Path
+
+import requests
+from bs4 import BeautifulSoup
 import telebot
 from telebot import types
 
@@ -45,8 +50,7 @@ try:
 except ImportError:
     GEMINI_SDK_AVAILABLE = False
 
-# Fallback translator & speech recognition
-from deep_translator import GoogleTranslator
+# Speech recognition & audio
 import speech_recognition as sr
 import imageio_ffmpeg
 
@@ -122,19 +126,25 @@ def set_user_mode(user_id, mode):
     user_settings[str(user_id)] = data
     save_settings(user_settings)
 
+def is_valid_gemini_key_format(key: str) -> bool:
+    if not key or not isinstance(key, str):
+        return False
+    k = key.strip()
+    return len(k) >= 25 and (k.startswith("AIzaSy") or k.startswith("AIza"))
+
 def get_gemini_api_key(user_id=None):
     if user_id:
         data = get_user_data(user_id)
-        user_key = data.get("api_key")
-        if user_key and len(user_key.strip()) > 10:
-            return user_key.strip()
+        user_key = data.get("api_key", "").strip()
+        if is_valid_gemini_key_format(user_key):
+            return user_key
     
-    if CONFIG_GEMINI_KEY and len(CONFIG_GEMINI_KEY.strip()) > 10:
-        return CONFIG_GEMINI_KEY.strip()
+    if is_valid_gemini_key_format(CONFIG_GEMINI_KEY):
+        return CONFIG_GEMINI_KEY
     
-    env_key = os.environ.get("GEMINI_API_KEY")
-    if env_key and len(env_key.strip()) > 10:
-        return env_key.strip()
+    env_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if is_valid_gemini_key_format(env_key):
+        return env_key
         
     return ""
 
@@ -220,6 +230,35 @@ SLO_POST_CORRECTIONS = [
     (r'\bpomagajte si\b', 'postrezite si'),
 ]
 
+# Validation to prevent any error HTML or error pages from being returned as translations
+def is_valid_translation(text: str) -> bool:
+    if not text or not isinstance(text, str):
+        return False
+    t = text.strip()
+    if len(t) == 0:
+        return False
+    bad_patterns = [
+        r"error 500",
+        r"server error",
+        r"that'?s an error",
+        r"<!doctype",
+        r"<html",
+        r"translationnotfound",
+        r"mymemory warning",
+        r"unsupported language"
+    ]
+    for bp in bad_patterns:
+        if re.search(bp, t, re.IGNORECASE):
+            return False
+    return True
+
+def clean_and_post_process(text: str, mode: str, is_ru_to_target: bool) -> str:
+    res = text.strip()
+    if mode == "sl" and is_ru_to_target:
+        for pat, rep in SLO_POST_CORRECTIONS:
+            res = re.sub(pat, rep, res, flags=re.IGNORECASE)
+    return res
+
 # Prompts for Gemini Neural Network
 SYSTEM_INSTRUCTION_SL = (
     "You are an expert native bilingual Russian-Slovenian neural translator.\n"
@@ -277,6 +316,9 @@ GEMINI_MODELS_LIST = [
 ]
 
 def translate_with_gemini(text: str, mode: str, api_key: str) -> tuple[str, str]:
+    if not is_valid_gemini_key_format(api_key):
+        return "", ""
+        
     client = genai.Client(api_key=api_key)
     system_instruction = SYSTEM_INSTRUCTION_SL if mode == "sl" else SYSTEM_INSTRUCTION_EN
     
@@ -291,28 +333,101 @@ def translate_with_gemini(text: str, mode: str, api_key: str) -> tuple[str, str]
                 )
             )
             if response and response.text:
-                return parse_translation_response(response.text.strip())
+                prim, alts = parse_translation_response(response.text.strip())
+                if is_valid_translation(prim):
+                    return prim, alts
         except Exception as e:
-            logger.warning(f"Model {model_name} failed: {e}")
+            logger.warning(f"Gemini model {model_name} error: {e}")
             continue
     return "", ""
 
-def translate_with_nmt(text: str, mode: str) -> tuple[str, str]:
-    clean_lower = text.strip().lower().rstrip(".!?,")
-    if mode == "sl" and is_cyrillic(text) and clean_lower in SLO_IDIOMS_RU_TO_SL:
-        item = SLO_IDIOMS_RU_TO_SL[clean_lower]
-        return item["primary"], item["alternatives"]
-        
+# Tier 1 Fallback: Direct Google Dict API
+def translate_gtx_dict(text: str, src: str, tgt: str) -> str:
+    url = f"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl={src}&tl={tgt}&q={urllib.parse.quote(text)}"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "*/*"
+    }
+    r = requests.get(url, headers=headers, timeout=6)
+    if r.status_code == 200:
+        data = r.json()
+        if isinstance(data, list) and len(data) > 0:
+            if isinstance(data[0], list):
+                out = "".join(item[0] for item in data[0] if isinstance(item, list) and len(item) > 0)
+            elif isinstance(data[0], str):
+                out = data[0]
+            else:
+                out = str(data[0])
+            if is_valid_translation(out):
+                return out
+    return ""
+
+# Tier 2 Fallback: Google Mobile Web API with custom mobile UA
+def translate_google_mobile(text: str, src: str, tgt: str) -> str:
+    headers = {
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+        "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7"
+    }
+    url = f"https://translate.google.com/m?sl={src}&tl={tgt}&q={urllib.parse.quote(text)}"
+    r = requests.get(url, headers=headers, timeout=6)
+    if r.status_code == 200:
+        soup = BeautifulSoup(r.text, "html.parser")
+        res = soup.find("div", class_="result-container") or soup.find("div", class_="t0")
+        if res:
+            out = html.unescape(res.get_text().strip())
+            if is_valid_translation(out):
+                return out
+    return ""
+
+# Tier 3 Fallback: MyMemory Translation API
+def translate_mymemory(text: str, src: str, tgt: str) -> str:
+    url = f"https://api.mymemory.translated.net/get?q={urllib.parse.quote(text)}&langpair={src}|{tgt}"
+    r = requests.get(url, timeout=6)
+    if r.status_code == 200:
+        data = r.json()
+        res = data.get("responseData", {}).get("translatedText", "")
+        if res and is_valid_translation(res):
+            return html.unescape(res)
+    return ""
+
+def translate_with_multi_tier(text: str, mode: str) -> tuple[str, str]:
     if is_cyrillic(text):
-        target_lang = "sl" if mode == "sl" else "en"
-        res = GoogleTranslator(source="ru", target=target_lang).translate(text)
-        if mode == "sl":
-            for pat, rep in SLO_POST_CORRECTIONS:
-                res = re.sub(pat, rep, res, flags=re.IGNORECASE)
-        return res, ""
+        src = "ru"
+        tgt = "sl" if mode == "sl" else "en"
+        is_ru_to_target = True
     else:
-        res = GoogleTranslator(source="auto", target="ru").translate(text)
-        return res, ""
+        src = "sl" if mode == "sl" else "en"
+        tgt = "ru"
+        is_ru_to_target = False
+
+    # Tier 1: Google Dict API
+    try:
+        res = translate_gtx_dict(text, src, tgt)
+        if res:
+            res = clean_and_post_process(res, mode, is_ru_to_target)
+            return res, ""
+    except Exception as e:
+        logger.warning(f"Tier 1 (Dict) failed: {e}")
+
+    # Tier 2: Google Mobile Web API
+    try:
+        res = translate_google_mobile(text, src, tgt)
+        if res:
+            res = clean_and_post_process(res, mode, is_ru_to_target)
+            return res, ""
+    except Exception as e:
+        logger.warning(f"Tier 2 (Mobile) failed: {e}")
+
+    # Tier 3: MyMemory API
+    try:
+        res = translate_mymemory(text, src, tgt)
+        if res:
+            res = clean_and_post_process(res, mode, is_ru_to_target)
+            return res, ""
+    except Exception as e:
+        logger.warning(f"Tier 3 (MyMemory) failed: {e}")
+
+    return "", ""
 
 def translate_text(text: str, mode: str = "sl", user_id: int = None) -> tuple[str, str, str]:
     clean_lower = text.strip().lower().rstrip(".!?,")
@@ -324,17 +439,20 @@ def translate_text(text: str, mode: str = "sl", user_id: int = None) -> tuple[st
     if api_key and GEMINI_SDK_AVAILABLE:
         try:
             primary, alts = translate_with_gemini(text, mode, api_key)
-            if primary:
+            if primary and is_valid_translation(primary):
                 return primary, alts, "Gemini Flash AI"
         except Exception as e:
-            logger.warning(f"Gemini API error ({e}), falling back to Neural MT")
+            logger.warning(f"Gemini API error ({e}), falling back to Multi-Tier MT")
         
     try:
-        primary, alts = translate_with_nmt(text, mode)
-        return primary, alts, "Natural Linguistic MT"
+        primary, alts = translate_with_multi_tier(text, mode)
+        if primary and is_valid_translation(primary):
+            return primary, alts, "Multi-Tier MT"
+        else:
+            return "⚠️ Не удалось перевести текст в данный момент. Попробуйте еще раз через несколько секунд.", "", "Error"
     except Exception as e2:
-        logger.error(f"Translation error: {e2}")
-        return f"❌ Ошибка перевода: {e2}", "", "Error"
+        logger.error(f"Translation pipeline error: {e2}")
+        return "⚠️ Произошла временная ошибка сети при переводе. Пожалуйста, повторите запрос.", "", "Error"
 
 def convert_ogg_to_wav(ogg_path: str, wav_path: str):
     cmd = [
@@ -351,7 +469,7 @@ def process_voice_message(ogg_bytes: bytes, mode: str, user_id: int = None) -> t
     api_key = get_gemini_api_key(user_id)
     
     # Method A: Direct Multimodal Gemini AI
-    if api_key and GEMINI_SDK_AVAILABLE:
+    if api_key and GEMINI_SDK_AVAILABLE and is_valid_gemini_key_format(api_key):
         for model_name in GEMINI_MODELS_LIST:
             try:
                 client = genai.Client(api_key=api_key)
@@ -365,14 +483,14 @@ def process_voice_message(ogg_bytes: bytes, mode: str, user_id: int = None) -> t
                     ]
                 )
                 spoken = resp_stt.text.strip() if resp_stt and resp_stt.text else ""
-                if spoken:
+                if spoken and is_valid_translation(spoken):
                     translated, alts, engine = translate_text(spoken, mode=mode, user_id=user_id)
                     return translated, alts, spoken, "Gemini Flash"
             except Exception as e:
                 logger.warning(f"Gemini Multimodal voice ({model_name}) error ({e})")
                 continue
 
-    # Method B: Direct ffmpeg subprocess + Google Speech Recognition + Translation
+    # Method B: ffmpeg subprocess + Google Speech Recognition + Multi-Tier Translation
     temp_dir = tempfile.mkdtemp()
     ogg_path = os.path.join(temp_dir, "voice.ogg")
     wav_path = os.path.join(temp_dir, "voice.wav")
@@ -393,7 +511,7 @@ def process_voice_message(ogg_bytes: bytes, mode: str, user_id: int = None) -> t
             try:
                 res = recognizer.recognize_google(audio_data, language=lang)
                 if res and len(res.strip()) > 0:
-                    recognized_text = res
+                    recognized_text = res.strip()
                     break
             except Exception:
                 continue
@@ -427,13 +545,43 @@ def send_welcome(message):
             f"🧠 **Движок:** ⚡ **Живой словенский переводчик + Словарь идиом**\n\n"
             f"📌 **Как пользоваться:**\n"
             f"1. **Текст:** пиши любые слова или фразы — я переведу их живым языком (руководитель → *vodja*, угощайтесь → *kar postrezite si*).\n"
-            f"2. **Голос:** отправь голосовое сообщение — первым сообщением придет чистый перевод, затем варианты и распознанный текст.\n"
-            f"3. **Режим Google Translate:** бот не отвечает на вопросы, а **только переводит**!\n\n"
+            f"2. **Голос:** отправь голосовое сообщение — я мгновенно распознаю речь и пришлю точный перевод.\n"
+            f"3. **Режим переводчика:** бот работает без лишней болтовни и **только переводит**!\n\n"
+            f"🔑 *Дополнительно: можно подключить личный Gemini API ключ командой:* `/key <ключ>`\n\n"
             f"👇 *Выбирай режим кнопками внизу:*"
         )
         bot.send_message(message.chat.id, welcome_text, reply_markup=get_keyboard(user_id), parse_mode="Markdown")
     except Exception as e:
         logger.error(f"Error in send_welcome: {e}")
+
+@bot.message_handler(commands=["key"])
+def handle_key_command(message):
+    try:
+        user_id = message.from_user.id
+        parts = message.text.strip().split()
+        if len(parts) < 2:
+            current_key = get_gemini_api_key(user_id)
+            status = f"✅ Установлен (`{current_key[:6]}...{current_key[-4:]}`)" if current_key else "❌ Не установлен (используется надежный встроенный движок)"
+            bot.reply_to(
+                message,
+                f"🔑 **Статус Gemini API ключа:** {status}\n\n"
+                f"• Чтобы установить ключ: `/key AIzaSy...`\n"
+                f"• Чтобы удалить ключ: `/key clear`",
+                parse_mode="Markdown"
+            )
+            return
+            
+        arg = parts[1].strip()
+        if arg.lower() == "clear":
+            set_user_api_key(user_id, "")
+            bot.reply_to(message, "🗑️ Пользовательский ключ Gemini API удален. Бот переключен на стандартный движок.")
+        elif is_valid_gemini_key_format(arg):
+            set_user_api_key(user_id, arg)
+            bot.reply_to(message, "✅ Gemini API ключ успешно сохранен и активирован!")
+        else:
+            bot.reply_to(message, "⚠️ Неверный формат ключа. Ключ Google AI Studio обычно начинается с `AIzaSy...`.")
+    except Exception as e:
+        logger.error(f"Error in handle_key_command: {e}")
 
 @bot.message_handler(func=lambda msg: msg.text and ("Словенский" in msg.text or "Английский" in msg.text or "Помощь" in msg.text or "Словарь" in msg.text))
 def handle_menu_buttons(message):
